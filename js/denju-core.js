@@ -59,7 +59,7 @@ const AD_SAMPLE = {
   ios: { rewarded: 'ca-app-pub-3940256099942544/1712485313', inter: 'ca-app-pub-3940256099942544/4411468910' },
   android: { rewarded: 'ca-app-pub-3940256099942544/5224354917', inter: 'ca-app-pub-3940256099942544/1033173712' },
 };
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.5.0';
 // the App Store page (share texts carry it). Region-free since 1.1 (English, more stores): it opens each viewer's own store
 const APP_STORE_URL = 'https://apps.apple.com/app/id6816935558';
 const NB = {
@@ -440,6 +440,8 @@ const statsOf = (e) => beastStats(dnaOf(e), e.lv, e.aff, e.star || 0);
 const powOf = (st) => st.pow + st.hp / 10; // 霊力 of one denju
 const expNeed = (lv) => 40 + lv * 30;
 const powerCost = (lv) => 60 + lv * 40;
+// how far today's 霊子 can take a denju, and what that costs
+function powerPlan(e) { let to = e.lv, cost = 0; while (to < MAX_LV && cost + powerCost(to) <= S.reishi) { cost += powerCost(to); to++; } return { to, cost }; }
 const MAX_LV = 30;
 
 /* ---------- save ---------- */
@@ -461,7 +463,7 @@ function newSave() {
   return {
     v: 2, reishi: 300, beasts: [], party: [], sup: [], leader: null, cleared: 0, seen: [], muted: false, summons: 0, tut: false, best: {},
     fu: START_FU, fuP: 0, pity: 0, dp: {}, dsel: {}, day: freshDay(dayKeyOf()), login: { last: '', n: 0 },
-    moonUntil: 0, noAds: false, bought: {}, tx: [], age: null, spend: { m: monthKeyOf(), yen: 0 }, runs: 0, lastInter: 0, words: [], hint: {}, awayT: Date.now(), notif: { on: false, asked: 0, next: 0 }, calm: false, dexRew: {}, hk: null, chal: {}, feat: [], stat: {}, yk: {}, fused: [], mt: null, seals: [], sealsGold: [], bg: null,
+    moonUntil: 0, noAds: false, fude: false, bought: {}, tx: [], age: null, spend: { m: monthKeyOf(), yen: 0 }, runs: 0, lastInter: 0, words: [], hint: {}, awayT: Date.now(), notif: { on: false, asked: 0, next: 0 }, calm: false, dexRew: {}, hk: null, chal: {}, feat: [], stat: {}, yk: {}, fused: [], mt: null, seals: [], sealsGold: [], bg: null,
   };
 }
 function migrate(s) {
@@ -509,6 +511,7 @@ function addBeast(d) {
   if (owned(d.key)) return false;
   S.beasts.push({ k: d.key, line: d.line, num: d.num, lv: 1, exp: 0, t: Date.now() });
   const sid = d.el + ':' + d.kind; if (!S.seen.includes(sid)) S.seen.push(sid);
+  if (Array.isArray(S.seenR) && !S.seenR.includes(sid + ':' + d.rar)) S.seenR.push(sid + ':' + d.rar); // the codex by rank (1.5.0)
   if (S.party.length < PARTY_MAX) S.party.push(d.key);
   else if (Array.isArray(S.sup) && !S.supManual && typeof supAuto === 'function') supAuto(STAGES[Math.min(S.cleared, STAGES.length - 1)]); // until the player sets them by hand, the best four stand behind
   if (!S.leader) S.leader = d.key;
@@ -561,9 +564,35 @@ function drawTalismans(n) {
   }
   return out;
 }
+/* ---------- 1.4.2: an apology ----------
+   From 1.3.1 (10/17) to 1.4.1 the line right above the summon buttons still said 神 3% while the summon's odds were 1%
+   (the banner and the odds page said 1%). That line now comes from ROLL_W. Everybody who summoned gets the 神 they were
+   short of: 2% of their 霊符召喚 so far, rounded up, as sure 神 summons. Worked out once, when 1.4.2 first starts; what is
+   left stays in the save until it is taken. Somebody new has no summons yet, so nothing is owed. */
+const AMENDS_PCT = 2;
+function amendsState() {
+  if (!S.amends) {
+    const words = S.beasts.filter((b) => b.line === WORD_LINE).length, n = Math.max(0, S.summons - words - 1); // less the words, and the first denju, which came by itself
+    S.amends = { n, left: Math.ceil(n * AMENDS_PCT / 100) }; // saved with the next change: a save here would make this copy look newer than iCloud's
+  }
+  return S.amends;
+}
+function drawSure(n) { // 神 only; the count to the sure 神 (S.pity) is not touched
+  const out = [], taken = new Set();
+  for (let i = 0; i < n; i++) {
+    const c = codeFor('UR', taken); if (!c) continue;
+    const d = makeDNA(FU_LINE, c); taken.add(d.key);
+    const fresh = !S.seen.includes(d.el + ':' + d.kind); addBeast(d); out.push({ d, fresh });
+  }
+  return out;
+}
 /* ---------- word (言霊) summon ---------- */
 const WORD_FREE = 1, WORD_AD = 1;
-const wordLeft = () => Math.max(0, WORD_FREE - S.day.word);
+// (1.4.0) 言霊の筆: a one-time purchase that writes three more 言霊 a day, for good (1 → 4 free a day).
+// Words still call 稀 at most, and 言霊 beasts cannot be stacked, so it never stands in for the 霊符召喚.
+const FUDE_PLUS = 3;
+const wordFreeN = () => WORD_FREE + (S.fude ? FUDE_PLUS : 0);
+const wordLeft = () => Math.max(0, wordFreeN() - S.day.word);
 const wordAdLeft = () => (NB.adsAvail ? Math.max(0, WORD_AD - S.day.wordAd) : 0);
 /* ---------- 今日の言霊: one word a day, the same for every player (like a daily puzzle everyone talks about).
    Summoning it is free on top of the daily 言霊召喚 and gives 霊子 once a day. Odd days take the season's words. */
@@ -798,9 +827,33 @@ function stackBeast(key, matKey) {
   S.reishi -= c; e.star = starOf(e) + 1; S.beasts = S.beasts.filter((x) => x.k !== matKey);
   statAdd('stack'); persist(); TD.send('Beast.stacked', { 'Beast.rank': RARITY[dnaOf(e).rar].rank, 'Beast.star': e.star }); return true;
 }
+// 「まとめて重ねる」: plain ones only (no shiny, no name, no ★, below Lv10), the least grown first, as many as ★5 and the 霊子 allow
+function stackPlan(e) {
+  const free = stackMats(e).filter((x) => !dnaOf(x).shiny && !x.nick && !starOf(x) && x.lv < 10)
+    .sort((a, b) => a.lv - b.lv || (a.aff || 0) - (b.aff || 0) || powOf(statsOf(a)) - powOf(statsOf(b)));
+  return free.slice(0, Math.min(STAR_MAX - starOf(e), Math.floor(S.reishi / stackCost(e)))).map((x) => x.k);
+}
 /* ---------- release (送還) ---------- */
 const RELEASE_BASE = { N: 40, R: 120, SR: 500, UR: 1800 };
 const releaseValue = (e) => RELEASE_BASE[dnaOf(e).rar] + (e.lv - 1) * 30;
+// 「まとめて送還」 (1.5.0) never touches these: 神, shinies, named ones, ★, anything grown or petted, word-born ones, and
+// whoever fights, stands behind or leads
+function tidySafe(e) {
+  const d = dnaOf(e);
+  return d.rar === 'UR' || d.line !== FU_LINE || d.shiny || !!e.nick || starOf(e) > 0 || e.lv > 1 || (e.exp || 0) > 0 || (e.aff || 0) > 0 || (e.promo | 0) > 0
+    || S.party.includes(e.k) || (S.sup || []).includes(e.k) || S.leader === e.k;
+}
+// who would go: the chosen ranks; one: the strongest of every kind × element × rank stays
+function tidyList(ranks, one) {
+  const out = [], g = new Map();
+  for (const e of S.beasts) { const d = dnaOf(e); if (!ranks.includes(d.rar)) continue; const k = d.el + d.kind + d.rar; if (!g.has(k)) g.set(k, []); g.get(k).push(e); }
+  for (const l of g.values()) {
+    let go = l.filter((e) => !tidySafe(e));
+    if (one && go.length && go.length === l.length) { let best = go[0]; for (const e of go) if (powOf(statsOf(e)) > powOf(statsOf(best))) best = e; go = go.filter((e) => e !== best); }
+    out.push(...go);
+  }
+  return out;
+}
 // 祭りパス's talismans (the rules are with 季節の祭り below)
 const MT_PASS = { now: 5, goal: [3, 3, 3, 3], seal: 6 };
 const mtPassTotal = () => MT_PASS.now + MT_PASS.goal.reduce((a, b) => a + b, 0) + MT_PASS.seal;
@@ -809,6 +862,7 @@ const SHOP = [
   { id: 'denju.starter', type: 'consumable', kind: 'starter', name: tl('はじまりの符', 'Starter Talismans'), yen: 480, give: { fu: 10, reishi: 3000 }, once: true, desc: tl('召喚符×10 と 霊子3,000。1回だけ買えるお得な包み', 'Talisman ×10 and 3,000 Spirit. A one-time bundle') },
   { id: 'denju.pass', type: 'consumable', kind: 'pass', name: tl('祭りパス', 'Festival Pass'), yen: 980, give: { fu: MT_PASS.now }, desc: tl(`今月の祭りだけ：すぐに召喚符×${MT_PASS.now}、祭りの4つの目標と朱印の報酬に召喚符を追加（あわせて×${mtPassTotal()}）。朱印は金色に`, `This month's festival only: Talisman ×${MT_PASS.now} now, plus extra talismans on its four goals and its seal (×${mtPassTotal()} in all). The seal turns gold`) },
   { id: 'denju.moon', type: 'consumable', kind: 'moon', name: tl('月の符', 'Moon Talisman'), yen: 600, give: { fu: 3 }, daily: 1, days: 30, desc: tl('すぐに召喚符×3。さらに30日間、毎日ログインで召喚符×1（最大33枚）', 'Talisman ×3 now, then Talisman ×1 at each daily login for 30 days (up to 33)') },
+  { id: 'denju.fude', type: 'nonconsumable', kind: 'fude', name: tl('言霊の筆', 'Kanji Brush'), yen: 300, desc: tl(`言霊召喚が毎日あと${FUDE_PLUS}回、ずっと書ける（1日1回 → ${1 + FUDE_PLUS}回）。友だちや家族、推しの名前もためせる`, `${FUDE_PLUS} more Kanji Summons every day, for good (1 → ${1 + FUDE_PLUS} a day). Try every pair you like`) },
   { id: 'denju.noads', type: 'nonconsumable', kind: 'noads', name: tl('広告なし', 'No Ads'), yen: 980, desc: tl('戦いのあとの全画面広告が出なくなる。復活と報酬2倍も広告を見ずに使える（無料の召喚符をもらう広告は任意でそのまま）', 'No full-screen ads after battles. Revive and double rewards without ads (the optional ad for a free talisman stays)') },
   { id: 'denju.fu5', type: 'consumable', kind: 'fu', name: tl('召喚符×5', 'Talisman ×5'), yen: 500, give: { fu: 5 } },
   { id: 'denju.fu11', type: 'consumable', kind: 'fu', name: tl('召喚符×11', 'Talisman ×11'), yen: 1000, give: { fu: 11 }, tag: '+1' },
@@ -828,6 +882,7 @@ function applyPurchase(it, txId) {
   if (it.give) grant(it.give, true);
   if (it.kind === 'moon') { S.moonUntil = Math.max(Date.now(), S.moonUntil) + it.days * 86400e3; S.day.moon = true; }
   if (it.kind === 'noads') S.noAds = true;
+  if (it.kind === 'fude') S.fude = true;
   if (it.kind === 'pass') mtState().pass = true;
   S.bought[it.id] = (S.bought[it.id] || 0) + 1;
   S.spend.yen += it.yen;
@@ -837,7 +892,11 @@ function applyPurchase(it, txId) {
 // a purchase that finished outside the purchase sheet (Ask to Buy approval, an interrupted purchase)
 function lateGrant(tx) {
   const it = tx && SHOP.find((x) => x.id === tx.product); if (!it) return;
-  if (it.type === 'nonconsumable') { if (it.kind === 'noads' && !S.noAds) { S.noAds = true; persist(); UI.toast(tl('「広告なし」が有効になりました', '"No Ads" is on')); } return; }
+  if (it.type === 'nonconsumable') {
+    if (it.kind === 'noads' && !S.noAds) { S.noAds = true; persist(); UI.toast(tl('「広告なし」が有効になりました', '"No Ads" is on')); }
+    if (it.kind === 'fude' && !S.fude) { S.fude = true; persist(); UI.toast(tl('「言霊の筆」が有効になりました', '"Kanji Brush" is on')); if (UI.view === 'summon') summonRefresh(); }
+    return;
+  }
   if (!applyPurchase(it, tx.id)) return;
   persist(); reishiRefresh(); if (typeof shopRefresh === 'function') shopRefresh(); UI.toast(tl(`${it.name}を受け取りました`, `Received ${it.name}`), 3200);
 }
@@ -846,9 +905,13 @@ async function syncEntitlements(loud) {
   const ids = loud ? await NB.restore() : await NB.owned();
   if (ids === null) { if (loud) UI.toast(tl('この環境では購入を復元できません', 'Purchases cannot be restored here')); return; }
   let n = 0;
-  for (const id of ids) { if (id === 'denju.noads' && !S.noAds) { S.noAds = true; n++; } }
+  const got = [];
+  for (const id of ids) {
+    if (id === 'denju.noads' && !S.noAds) { S.noAds = true; n++; got.push(tl('広告なし', 'No Ads')); }
+    if (id === 'denju.fude' && !S.fude) { S.fude = true; n++; got.push(tl('言霊の筆', 'Kanji Brush')); }
+  }
   persist();
-  if (loud) UI.toast(n ? tl('「広告なし」を復元しました', 'Restored "No Ads"') : tl('復元できる購入はありませんでした', 'Nothing to restore'));
+  if (loud) UI.toast(n ? tl(`「${got.join('」「')}」を復元しました`, `Restored "${got.join('", "')}"`) : tl('復元できる購入はありませんでした', 'Nothing to restore'));
 }
 
 /* ---------- 異変: run modifiers (the weekly 百鬼夜行 draws one hard and one kind) ---------- */
@@ -1015,7 +1078,7 @@ const hkDmg = (t) => (1 + t / 50) * (t > 420 ? Math.pow(2, (t - 420) / 60) : 1);
 const hkSpd = (t) => 1 + Math.max(0, t - 180) / 600; // and from 3:00 the noise gets quicker
 const fmtMS = (sec) => tl(`${Math.floor(sec / 60)}分${String(Math.floor(sec % 60)).padStart(2, '0')}秒`, `${Math.floor(sec / 60)}m ${String(Math.floor(sec % 60)).padStart(2, '0')}s`);
 
-/* ---------- 異変に挑む: two challenges per cleared ward (Megabonk-style), 召喚符×2 the first time each ---------- */
+/* ---------- 異変に挑む: two challenges per cleared ward (Megabonk-style), CHAL_REW the first time each ---------- */
 const BINDS = {
   solo: { id: 'solo', name: tl('一芸', 'One Trick'), desc: tl('写し技を覚えない（技はひとつだけ）', 'No copied skill: one technique only'), solo: true, fx: {} },
   noreso: { id: 'noreso', name: tl('共鳴封じ', 'No Resonance'), desc: tl('電柱のそばでも共鳴しない', 'Power poles give no resonance'), fx: { reso: 0 } },
